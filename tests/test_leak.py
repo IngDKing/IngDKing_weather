@@ -57,7 +57,7 @@ class LeakTest(unittest.TestCase):
 
             def step():
                 e.run_once(fx.NOW)
-                assert e.ok_count == 5, [(s.name, s.detail) for s in e.status]
+                assert e.ok_count == 7, [(s.name, s.detail) for s in e.status]
                 out.seek(0); out.truncate()
                 write_report(e, out, hourly_days=1)
 

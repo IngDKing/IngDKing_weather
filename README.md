@@ -26,14 +26,18 @@ python3 -m unittest discover -s tests -t . -v
 python3 -m tests.soak --seconds 600
 ```
 
-## 사이트별 구현·검증 현황
-| 사이트 | 방식 | 상태 |
-|---|---|---|
-| yr.no | MET Norway Locationforecast API | 구현. 실제 응답 대조 **미검증** |
-| BBC | weather-broker 집계 JSON(강수량 mm 미제공) | 구현. 실제 응답 대조 **미검증** |
-| AccuWeather | 공식 API(키 필요) | 구현. **미검증** |
-| weather.com | TWC API v3(키 필요) | 구현. **미검증** |
-| Windy | Point Forecast API v2(키 필요) | 구현. **미검증** |
-| tenki.jp | HTML | **미구현** — 실제 페이지 구조 확인 불가 |
-| Meteo-France | 비공개 웹 API | **미구현** — 실제 응답 구조 확인 불가 |
-| Naver | HTML | **미구현** — 실제 페이지 구조 확인 불가 |
+## 사이트별 구현·검증 현황 (2026-12-09 실제 응답으로 확인)
+| 사이트 | 방식 | 제공 범위 | 상태 |
+|---|---|---|---|
+| yr.no | MET Norway Locationforecast API | 약 9~10일, 1h→6h | **실제 응답 대조 완료** |
+| BBC | weather-broker 집계 JSON(비공식) | 10일, 1h (강수량 mm 없음) | **실제 응답 대조 완료** |
+| tenki.jp | HTML 표 | 오늘 + 7일, 일별(최고/최저/습도/풍속, 강수량 없음) | **실제 페이지 대조 완료** |
+| Naver | 페이지 내장 JSON(기상청 동네예보, 서울 중구) | 시간별 약 56h + 주간 10일 최고/최저 | **실제 페이지 대조 완료** |
+| AccuWeather | 공식 API(키 필요) | 무료 키: 12시간 + 5일 | 구현, 키가 없어 **미검증** |
+| weather.com | TWC API v3(키 필요) | 2일 시간별 + 15일 | 구현, 키가 없어 **미검증** |
+| Windy | Point Forecast API v2(키 필요) | 약 10일, 3h | 구현, 키가 없어 **미검증** |
+| Meteo-France | 공개 API 없음 | — | **미구현**: 페이지 세션 토큰으로 내부 API를 호출해야 해 보류 |
+
+* 네이버 강수량 `~1`(1mm 미만)은 0.5mm, `a~b` 구간은 중간값으로 환산(근사).
+* HTML/내장 JSON 방식(tenki.jp, Naver, BBC)은 사이트 개편 시 깨질 수 있습니다. 깨지면 해당 사이트만 '실패'로 표시되고 나머지로 계속 계산합니다.
+* 14일 중 11~14일차는 현재 무료 소스로는 자료가 없습니다(키가 있는 weather.com 15일 예보로 채울 수 있음).

@@ -47,7 +47,7 @@ def main():
         n = 0
         while True:
             e.run_once(fx.NOW)
-            if e.ok_count != 5:
+            if e.ok_count != 7:
                 raise SystemExit(f"source failure at iter {n}: {[(s.name, s.detail) for s in e.status]}")
             out.seek(0); out.truncate()
             write_report(e, out)

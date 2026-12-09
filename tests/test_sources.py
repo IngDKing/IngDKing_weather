@@ -4,8 +4,11 @@ import unittest
 from unittest import mock
 
 from weather_avg.model import DHUM, DPRECIP, DWIND, H, NM, P, T, TMAX, TMIN, W, SourceGrid, TimeBase
-from weather_avg.sources import (AccuWeatherSource, BbcSource, SkipSource, WeatherComSource, WindySource,
-                                 YrSource, default_sources)
+from datetime import date
+
+from weather_avg.sources import (AccuWeatherSource, BbcSource, NaverSource, SkipSource, TenkiSource,
+                                 WeatherComSource, WindySource, YrSource, _infer_date, _rain_mm,
+                                 default_sources)
 from tests import fixtures as fx
 
 
@@ -31,7 +34,7 @@ class SourceParseTest(unittest.TestCase):
         self.assertEqual(self.h(10, H), 80.0)
         self.assertTrue(math.isnan(self.h(10, P)))                 # 강수량 없음
         self.g.finalize()
-        self.assertEqual((self.g.daily[TMIN], self.g.daily[TMAX]), (0.0, 12.0))
+        self.assertEqual((self.g.daily[TMIN], self.g.daily[TMAX]), (10.0, 10.0))  # 시간값 기준
 
     def test_windy_conversions(self):
         WindySource().parse(0, fx.windy_json(), self.g)
@@ -56,6 +59,33 @@ class SourceParseTest(unittest.TestCase):
         self.g.finalize()
         self.assertEqual(self.g.daily[TMAX], 5.0)                  # 시간값으로 보완
         self.assertEqual(self.g.daily[5 + TMAX], 9.0)
+
+    def test_tenki(self):
+        TenkiSource().parse(0, fx.tenki_html(), self.g)
+        d = self.g.daily
+        self.assertEqual((d[TMIN], d[TMAX], d[DHUM], d[DWIND]), (4.0, 9.0, 71.0, 8.0))   # 오늘 블록
+        self.assertEqual((d[5 + TMIN], d[5 + TMAX], d[5 + DHUM], d[5 + DWIND]), (0.0, 8.0, 60.0, 3.0))
+        self.assertEqual(d[7 * 5 + TMIN], -6.0)                                          # 7일째
+
+    def test_tenki_missing_table_raises(self):
+        with self.assertRaises(ValueError):
+            TenkiSource().parse(0, "<html>변경된 페이지</html>", self.g)
+
+    def test_infer_date_year_rollover(self):
+        self.assertEqual(_infer_date(1, 3, date(2026, 12, 30)), date(2027, 1, 3))
+        self.assertEqual(_infer_date(12, 31, date(2027, 1, 2)), date(2026, 12, 31))
+
+    def test_naver(self):
+        NaverSource().parse(0, fx.naver_html(), self.g)
+        self.assertEqual((self.h(10, T), self.h(10, H), self.h(10, W), self.h(10, P)), (3.0, 90.0, 2.0, 0.0))
+        self.assertEqual(self.h(11, P), 0.5)              # '~1' → 0.5
+        self.assertTrue(math.isnan(self.h(13, P)))        # '-' → 결측
+        self.assertEqual(self.h(14, P), 2.5)              # '1~4' → 2.5
+        self.assertEqual((self.g.daily[9 * 5 + TMIN], self.g.daily[9 * 5 + TMAX]), (-4.0, 6.0))
+
+    def test_rain_mm(self):
+        for v, exp in (("0", 0.0), ("~1", 0.5), ("30~50", 40.0), ("50~", 50.0), ("1.0mm", 1.0), (None, None), ("-", None)):
+            self.assertEqual(_rain_mm(v), exp, v)
 
     def test_keyed_sources_skip_without_key(self):
         with mock.patch.dict(os.environ, {}, clear=True):

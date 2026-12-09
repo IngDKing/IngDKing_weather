@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from datetime import date, datetime
 
 from .http import Request
@@ -94,7 +95,11 @@ class YrSource(Source):
 
 # ---------------------------------------------------------------- BBC Weather
 class BbcSource(Source):
-    """BBC Weather 집계 예보(14일). 강수량(mm) 미제공 → 기온/습도/풍속만 기여."""
+    """BBC Weather 집계 예보(10일, 1시간 간격). 강수량(mm) 미제공 → 기온/습도/풍속만 기여.
+
+    summary 의 최저/최고는 06시~다음날 05시 기준이라 다른 사이트(0~24시)와 기준이 달라
+    사용하지 않고, 일별 값은 시간별 값에서 0~24시 기준으로 산출한다.
+    """
     name = "BBC"
     site = "weather-broker-cdn.api.bbci.co.uk"
 
@@ -108,10 +113,6 @@ class BbcSource(Source):
                 e = datetime.fromisoformat(f"{d}T{hh}").replace(tzinfo=KST).timestamp()
                 g.set_point(e, _f(r.get("temperatureC")), _f(r.get("humidity")),
                             _kmh(r.get("windSpeedKph")))
-            s = (fc.get("summary") or {}).get("report")
-            if s and s.get("localDate"):
-                g.set_daily(date.fromisoformat(s["localDate"]),
-                            tmin=_f(s.get("minTempC")), tmax=_f(s.get("maxTempC")))
 
 
 # ---------------------------------------------------------------- AccuWeather (공식 API)
@@ -233,7 +234,130 @@ class WindySource(Source):
                 g.add_precip_span(e - 3 * 3600, 3, p * p_mul)
 
 
-# ---------------------------------------------------------------- 미구현(구조 미확인)
+# ---------------------------------------------------------------- tenki.jp (HTML)
+_TAG = re.compile(r"<[^>]+>")
+_NUM = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _section(text: str, start_marker: str, end_marker: str) -> str:
+    """start_marker ~ end_marker 구간만 잘라 반환(전체 HTML 트리 파싱 없음). 없으면 ValueError."""
+    i = text.index(start_marker)
+    return text[i:text.index(end_marker, i)]
+
+
+def _cells(row_html: str) -> list:
+    return [_TAG.sub("", c) for c in re.findall(r"<td[^>]*>(.*?)</td>", row_html, re.S)]
+
+
+def _first_num(s):
+    m = _NUM.search(s or "")
+    return float(m.group()) if m else None
+
+
+def _infer_date(month: int, day: int, today: date) -> date:
+    """연도 없는 'M月D日' → 오늘 기준 가장 가까운 연도(12월→1월 넘어감 처리)."""
+    y = today.year
+    if month < today.month - 6:
+        y += 1
+    elif month > today.month + 6:
+        y -= 1
+    return date(y, month, day)
+
+
+class TenkiSource(Source):
+    """tenki.jp 세계 날씨(서울): 오늘 + 주간 7일 일별 최고/최저기온, 습도, 풍속. 강수량(mm) 없음."""
+    name = "tenki.jp"
+    site = "tenki.jp"
+
+    def requests(self):
+        yield Request("https://tenki.jp/world/5/89/47108/", {"User-Agent": _BROWSER_UA})
+
+    def parse(self, idx, text, g):
+        today = datetime.fromtimestamp(g.tb.start_epoch, KST).date()
+        # 오늘 예보 블록
+        m = re.search(r'class="world-table-today-date-time" datetime="(\d{4}-\d{2}-\d{2})', text)
+        if m:
+            sec = _section(text, 'class="world-forecast-entry-table"', "</table>")
+            vals = dict(re.findall(r"<th>([^<:]+)</th><th>:</th><td[^>]*>(-?[\d.]+)", re.sub(r"\s*\n\s*", "", sec)))
+            g.set_daily(date.fromisoformat(m.group(1)),
+                        tmax=_f(vals.get("最高気温")), tmin=_f(vals.get("最低気温")),
+                        hum=_f(vals.get("平均湿度")), wind=_f(vals.get("平均風速")))
+        # 주간 표
+        sec = _section(text, 'class="forecast-point-week"', "</table>")
+        rows = re.findall(r"<tr>(.*?)</tr>", sec, re.S)
+        dates, temps, hums, winds = [], [], [], []
+        for r in rows:
+            th = _TAG.sub("", (re.search(r"<th[^>]*>(.*?)</th>", r, re.S) or [None, ""])[1])
+            if th.startswith("日付"):
+                dates = [_infer_date(int(a), int(b), today) for a, b in re.findall(r"(\d+)月(\d+)日", r)]
+            elif th.startswith("気温"):
+                temps = [(re.search(r'high-temp">(-?\d+)', c), re.search(r'low-temp">(-?\d+)', c))
+                         for c in re.findall(r"<td[^>]*>(.*?)</td>", r, re.S)]
+            elif th.startswith("湿度"):
+                hums = [_first_num(c) for c in _cells(r)]
+            elif th.startswith("風速"):
+                winds = [_first_num(c) for c in _cells(r)]
+        if not dates:
+            raise ValueError("tenki.jp 주간 표에서 날짜를 찾지 못함")
+        for i, d in enumerate(dates):
+            hi, lo = _at(temps, i) or (None, None)
+            g.set_daily(d, tmax=_f(hi.group(1)) if hi else None, tmin=_f(lo.group(1)) if lo else None,
+                        hum=_at(hums, i), wind=_at(winds, i))
+
+
+# ---------------------------------------------------------------- Naver 날씨 (페이지 내장 JSON, 기상청 자료)
+def _rain_mm(v):
+    """'0.0' → 0.0, '~1'(1mm 미만) → 0.5, 'a~b' → 중간값, 'a~' → a, '-' → None."""
+    if v is None:
+        return None
+    if not isinstance(v, str):
+        return _f(v)
+    v = v.strip().replace("mm", "")
+    if not v or v == "-":
+        return None
+    if "~" in v:
+        a, b = (_f(x) if x else None for x in v.split("~", 1))
+        if a is None and b is not None:
+            return b / 2
+        if a is not None and b is not None:
+            return (a + b) / 2
+        return a
+    return _f(v)
+
+
+def _embedded_list(text: str, key: str, dec=json.JSONDecoder()):
+    """HTML 안의 '"key":[...]' 배열만 그 위치에서 디코드(페이지 전체 파싱 없음)."""
+    m = re.search(r'"%s"\s*:\s*' % re.escape(key), text)
+    if m is None:
+        raise KeyError(key)
+    return dec.raw_decode(text, m.end())[0]
+
+
+class NaverSource(Source):
+    """네이버 날씨(서울 중구 을지로1가, 기상청 동네예보): 시간별 약 2~3일 + 주간 10일 최고/최저."""
+    name = "Naver"
+    site = "weather.naver.com"
+    REGION = "09140104"
+
+    def requests(self):
+        yield Request(f"https://weather.naver.com/today/{self.REGION}", {"User-Agent": _BROWSER_UA})
+
+    def parse(self, idx, text, g):
+        for h in _embedded_list(text, "domesticHourlyFcastList"):
+            ymdh = h["aplYmdt"]                                  # 'YYYYMMDDHH' (KST)
+            e = datetime(int(ymdh[:4]), int(ymdh[4:6]), int(ymdh[6:8]), int(ymdh[8:10]), tzinfo=KST).timestamp()
+            g.set_point(e, _f(h.get("tmpr")), _f(h.get("humd")), _f(h.get("windSpd")),
+                        _rain_mm(h.get("oneHourRainAmt")))
+        for w in _embedded_list(text, "domesticWeeklyFcastList"):
+            ymd = w["aplYmd"]
+            g.set_daily(date(int(ymd[:4]), int(ymd[4:6]), int(ymd[6:8])),
+                        tmin=_f(w.get("minTmpr")), tmax=_f(w.get("maxTmpr")))
+
+
+_BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36"
+
+
+# ---------------------------------------------------------------- 미구현
 class PendingSource(Source):
     def __init__(self, name: str, site: str, why: str) -> None:
         self.name, self.site, self._why = name, site, why
@@ -243,10 +367,9 @@ class PendingSource(Source):
 
 
 def default_sources() -> list[Source]:
-    why = "미구현: 개발 환경 네트워크 차단으로 실제 페이지/응답 구조 확인 불가"
     return [
         YrSource(), BbcSource(), AccuWeatherSource(), WeatherComSource(), WindySource(),
-        PendingSource("tenki.jp", "tenki.jp", why),
-        PendingSource("Meteo-France", "meteofrance.com", why),
-        PendingSource("Naver", "weather.naver.com", why),
+        TenkiSource(), NaverSource(),
+        PendingSource("Meteo-France", "meteofrance.com",
+                      "미구현: 공개 API 없음(페이지 세션 토큰으로 내부 API 호출 필요 → 사용 보류)"),
     ]

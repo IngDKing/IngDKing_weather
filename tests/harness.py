@@ -15,6 +15,7 @@ def fixture_map():
         ("AccuWeather", 0): fx.accu_hourly_json(), ("AccuWeather", 1): fx.accu_daily_json(),
         ("weather.com", 0): fx.wcom_hourly_json(), ("weather.com", 1): fx.wcom_daily_json(),
         ("Windy", 0): fx.windy_json(),
+        ("tenki.jp", 0): fx.tenki_html(), ("Naver", 0): fx.naver_html(),
     }
 
 

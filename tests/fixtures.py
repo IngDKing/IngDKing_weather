@@ -82,3 +82,36 @@ def wcom_daily_json(days=15):
     return json.dumps({"validTimeUtc": [base + d * 86400 for d in range(days)],
                        "temperatureMax": tmax, "temperatureMin": [-2] * days, "qpf": [1.5] * days,
                        "daypart": [{"relativeHumidity": [60, 80] * days, "windSpeed": [14.4, 7.2] * days}]})
+
+
+def tenki_html():
+    """tenki.jp 실제 페이지의 표 구조를 따른 합성 HTML(값은 임의)."""
+    days = "".join(f'<td class="cityday">12月{10 + i}日<br>(<span class="normalday">木</span>)</td>' for i in range(7))
+    temps = "".join(f'<td><span class="high-temp">{8 + i}℃</span><br><span class="low-temp">{-i}℃</span></td>'
+                    for i in range(7))
+    return f"""<html><body>
+<time class="world-table-today-date-time" datetime="2026-12-09T05:00:00+09:00">09日05:00発表</time>
+<table class="world-forecast-entry-table">
+  <tr><td rowspan="4">曇</td><th>最高気温</th><th>:</th><td class="high-temp">9<span class="unit">℃</span></td></tr>
+  <tr><th>最低気温</th><th>:</th><td class="low-temp">4<span class="unit">℃</span></td></tr>
+  <tr><th>平均湿度</th><th>:</th><td>71<span class="unit">%</span></td></tr>
+  <tr><th>平均風速</th><th>:</th><td>8<span class="unit">m/s</span></td></tr>
+</table>
+<table class="forecast-point-week"><tr><th class="citydate">日付</th>{days}</tr>
+<tr><th>天気</th>{'<td class="weather-icon"><p>晴</p></td>' * 7}</tr>
+<tr><th>気温(℃)</th>{temps}</tr>
+<tr><th>湿度(％)</th>{'<td>60%</td>' * 7}</tr>
+<tr><th>風速(m/s)</th>{'<td>3</td>' * 7}</tr></table></body></html>"""
+
+
+def naver_html(hours=56):
+    """네이버 날씨 페이지에 내장된 JSON 구조를 따른 합성 HTML(값은 임의)."""
+    base = NOW.replace(minute=0) + timedelta(hours=1)
+    rain = ["0.0", "~1", "0.5", "-", "1~4"]
+    hourly = [{"aplYmdt": (base + timedelta(hours=i)).strftime("%Y%m%d%H"), "tmpr": 3.0, "humd": 90.0,
+               "windSpd": 2.0, "oneHourRainAmt": rain[i % len(rain)]} for i in range(hours)]
+    weekly = [{"aplYmd": (NOW + timedelta(days=d)).strftime("%Y%m%d"), "minTmpr": -4.0, "maxTmpr": 6.0}
+              for d in range(10)]
+    blob = json.dumps({"hourlyFcast~~1": {"domesticHourlyFcastList": hourly},
+                       "weeklyFcast~~1": {"domesticWeeklyFcastList": weekly}}, ensure_ascii=False)
+    return f"<html><head><script>window.__DATA__ = {blob};</script></head><body>날씨</body></html>"
